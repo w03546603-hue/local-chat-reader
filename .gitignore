@@ -1,5 +1,7 @@
-# Local reader configuration and data
+# Local reader data and credentials
 config.json
+aliases.json
+keys.txt
 *.sqlite
 *.sqlite3
 *.db
@@ -8,3 +10,12 @@ config.json
 *.jsonl
 *.log
 __pycache__/
+
+# Generated exports and media
+output/
+outputs/
+images/
+screenshots/
+missing_images.json
+聊天记录.*
+总结.md

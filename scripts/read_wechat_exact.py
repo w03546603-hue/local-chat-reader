@@ -77,15 +77,27 @@ def main():
     types = collections.Counter(int(row[0] or 0) for row in rows)
     sender_ids = {}
     messages = []
+    text_count = 0
     for message_type, timestamp, raw in rows:
-        if int(message_type or 0) != 1:
-            continue
-        body, sender = reader.clean_content(raw, names)
-        sender_ids.setdefault(sender, len(sender_ids) + 1)
+        msg_type = int(message_type or 0)
+        is_text = msg_type == 1
+        if is_text:
+            body, sender = reader.clean_content(raw, names)
+            text = str(body)
+            text_count += 1
+            sender_ids.setdefault(sender, len(sender_ids) + 1)
+            sender_label = f"成员{sender_ids[sender]}"
+        else:
+            # The verified adapter interface exposes only the message type code;
+            # do not guess whether it represents an image, voice note, or video.
+            sender_label = "未知成员"
+            text = f"[非文字消息 type={msg_type}，媒体内容未读取]"
         messages.append({
             "time": dt.datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="seconds"),
-            "sender": f"成员{sender_ids[sender]}",
-            "text": str(body),
+            "kind": "text" if is_text else "non_text",
+            "sender": sender_label,
+            "type_code": msg_type,
+            "text": text,
         })
 
     snapshot_mtime = None
@@ -98,8 +110,8 @@ def main():
         "start_inclusive": args.start.isoformat(timespec="seconds"),
         "end_exclusive": args.end.isoformat(timespec="seconds"),
         "message_count": len(rows),
-        "text_count": len(messages),
-        "non_text_count": len(rows) - len(messages),
+        "text_count": text_count,
+        "non_text_count": len(rows) - text_count,
         "type_counts": dict(types),
         "first_message": dt.datetime.fromtimestamp(rows[0][1]).astimezone().isoformat(timespec="seconds") if rows else None,
         "last_message": dt.datetime.fromtimestamp(rows[-1][1]).astimezone().isoformat(timespec="seconds") if rows else None,
@@ -107,7 +119,7 @@ def main():
         "wal_status": "present" if os.path.exists(db_path + "-wal") else "absent_at_check",
         "messages": messages,
     }
-    print(json.dumps(result, ensure_ascii=True))
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 
