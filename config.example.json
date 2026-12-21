@@ -1,0 +1,13 @@
+{
+  "providers": {
+    "wechat": {
+      "enabled": false,
+      "reader_script": "<local path to trusted wechat_reader.py>"
+    },
+    "pcqq": {
+      "enabled": false,
+      "reader_script": "<local path to trusted qq_export.py>"
+    }
+  },
+  "notes": "Documentation template only; adapters do not load this file and require --reader. Keep populated paths and backend credentials local."
+}
