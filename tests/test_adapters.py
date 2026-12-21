@@ -27,10 +27,10 @@ def write(path, content):
 
 
 class AdapterTests(unittest.TestCase):
-    def run_adapter(self, script, reader, chat, start=START, end=END):
+    def run_adapter(self, script, reader, chat, start=START, end=END, extra_args=()):
         result = subprocess.run(
             [sys.executable, str(script), "--reader", str(reader), "--chat", chat,
-             "--start", start, "--end", end],
+             "--start", start, "--end", end, *map(str, extra_args)],
             capture_output=True, text=True, encoding="utf-8", check=False,
         )
         try:
@@ -67,6 +67,12 @@ class AdapterTests(unittest.TestCase):
 
     def make_qq(self, folder, aliases=None):
         db = folder / "qq.sqlite"
+        image_dir = folder / "Image"
+        image_dir.mkdir()
+        source_dir = folder / "qq_source"
+        source_dir.mkdir()
+        source_db = source_dir / "Msg3.0.db"
+        source_db.write_bytes(b"source")
         con = sqlite3.connect(db)
         for table in ("group_1", "group_2"):
             con.execute(f'CREATE TABLE "{table}" (Time INTEGER, SenderUin TEXT, MsgContent BLOB)')
@@ -76,7 +82,7 @@ class AdapterTests(unittest.TestCase):
              (stamp("2026-12-15T12:00:00+08:00"), "111", json.dumps({"nick": "Tester", "parts": [["text", "inside"]]}).encode()),
              (stamp(END), "111", json.dumps({"nick": "Tester", "parts": [["text", "at_end"]]}).encode()),
              (stamp("2026-12-14T09:59:59+08:00"), "111", json.dumps({"nick": "Tester", "parts": [["text", "outside"]]}).encode()),
-             (stamp("2026-12-16T12:00:00+08:00"), "111", json.dumps({"nick": "Tester", "parts": [["img", "x"]]}).encode())],
+             (stamp("2026-12-16T12:00:00+08:00"), "111", json.dumps({"nick": "Tester", "parts": [["img", {"hash": "x", "path": "UserDataImage:Group2\\aa\\bb\\pic.jpg"}]]}).encode())],
         )
         con.commit()
         con.close()
@@ -84,7 +90,11 @@ class AdapterTests(unittest.TestCase):
         source = folder / "fake_qq_reader.py"
         write(source, "\n".join([
             f"DB_PATH = {str(db)!r}",
+            f"IMAGE_DIR = {str(image_dir)!r}",
+            f"QQ_DIR = {str(source_dir)!r}",
             f"ALIASES = {aliases!r}",
+            "def image_base(): return IMAGE_DIR",
+            "def load_cfg(): return {'qq_data_dir': QQ_DIR}",
             "def conv_tables(cur): return [r[0] for r in cur.execute(\"SELECT name FROM sqlite_master WHERE type='table'\")]",
             "def load_aliases(): return ALIASES",
             "def parse_msg(raw): return __import__('json').loads(raw.decode('utf-8'))",
@@ -98,7 +108,12 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(data["message_count"], 3)
         self.assertEqual(data["text_count"], 2)
         self.assertEqual(data["non_text_count"], 1)
-        self.assertEqual([m["text"] for m in data["messages"]], ["at_start", "inside"])
+        self.assertEqual([m["text"] for m in data["messages"]], [
+            "at_start", "inside", "[非文字消息 type=3，媒体内容未读取]"
+        ])
+        self.assertEqual(data["messages"][-1]["kind"], "non_text")
+        self.assertEqual(data["messages"][-1]["sender"], "未知成员")
+        self.assertIn("非文字消息", json.dumps(data, ensure_ascii=False))
         self.assertNotIn("outside", json.dumps(data))
         self.assertNotIn("at_end", json.dumps(data))
 
@@ -116,9 +131,69 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(data["message_count"], 3)
         self.assertEqual(data["text_count"], 2)
         self.assertEqual(data["non_text_count"], 1)
-        self.assertEqual([m["text"] for m in data["messages"]], ["at_start", "inside"])
+        self.assertEqual([m["text"] for m in data["messages"]], [
+            "at_start", "inside", "[img，not_cached_locally]"
+        ])
+        self.assertEqual(data["messages"][-1]["kind"], "non_text")
+        self.assertEqual(data["type_counts"], {"text": 2, "img": 1})
         self.assertNotIn("outside", json.dumps(data))
         self.assertNotIn("at_end", json.dumps(data))
+
+    def test_qq_media_dir_copies_cached_thumbnail_and_sanitizes_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = self.make_qq(folder)
+            thumbnail = folder / "Image" / "Group2" / "aa" / "bb"
+            thumbnail.mkdir(parents=True)
+            (thumbnail / "pic_tmb.jpg").write_bytes(b"synthetic image")
+            out = folder / "out"
+            # Inject a suspicious hash to ensure it cannot become filename syntax.
+            data_db = folder / "qq.sqlite"
+            con = sqlite3.connect(data_db)
+            con.execute('UPDATE "group_1" SET MsgContent=? WHERE Time=?',
+                        (json.dumps({"nick": "Tester", "parts": [["img", {"hash": "../bad!", "path": "UserDataImage:Group2\\aa\\bb\\pic.jpg"}]]}).encode(), stamp("2026-12-16T12:00:00+08:00")))
+            con.commit(); con.close()
+            code, data = self.run_adapter(QQ_ADAPTER, source, "Test Group", extra_args=("--media-dir", out))
+            self.assertEqual(code, 0)
+            self.assertEqual(data["media_items"][0]["status"], "included")
+            copied = Path(data["media_items"][0]["file"])
+            self.assertEqual(copied.read_bytes(), b"synthetic image")
+            self.assertNotIn("..", copied.name)
+            self.assertNotIn("!", copied.name)
+
+    def test_qq_uncached_image_is_reported_without_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            code, data = self.run_adapter(QQ_ADAPTER, self.make_qq(folder), "Test Group",
+                                          extra_args=("--media-dir", folder / "out"))
+        self.assertEqual(code, 0)
+        self.assertEqual(data["media_items"][0]["status"], "not_cached_locally")
+
+    def test_qq_traversal_image_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = self.make_qq(folder)
+            con = sqlite3.connect(folder / "qq.sqlite")
+            con.execute('UPDATE "group_1" SET MsgContent=? WHERE Time=?',
+                        (json.dumps({"nick": "Tester", "parts": [["img", {"hash": "x", "path": "UserDataImage:../outside.jpg"}]]}).encode(), stamp("2026-12-16T12:00:00+08:00")))
+            con.commit(); con.close()
+            code, data = self.run_adapter(QQ_ADAPTER, source, "Test Group",
+                                          extra_args=("--media-dir", folder / "out"))
+        self.assertEqual(code, 0)
+        self.assertEqual(data["media_items"][0]["status"], "unsafe_media_path")
+
+    def test_qq_stale_source_sets_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = self.make_qq(folder)
+            source_db = folder / "qq_source" / "Msg3.0.db"
+            snapshot_mtime = (folder / "qq.sqlite").stat().st_mtime
+            import os
+            os.utime(source_db, (snapshot_mtime + 120, snapshot_mtime + 120))
+            code, data = self.run_adapter(QQ_ADAPTER, source, "Test Group")
+        self.assertEqual(code, 0)
+        self.assertTrue(data["is_stale"])
+        self.assertTrue(data["warnings"])
 
     def test_qq_stops_on_duplicate_aliases(self):
         with tempfile.TemporaryDirectory() as tmp:

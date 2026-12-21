@@ -12,6 +12,10 @@ The installed WorkBuddy reader exposes `status`, `chats`, `read`, `export`, and 
 
 The QQ reader consumes an existing decrypted snapshot. Its separate refresh/decryption scripts may attach to or restart QQ, acquire database keys, or require reauthentication. This package does not run them. Explain current verified side effects and obtain authorization before any such action. The adapter uses whole-second time bounds and SQLite `mode=ro`; WAL sidecar behavior follows the same conditions described above.
 
+The exact-window adapter compares the snapshot modification time with `Msg3.0.db` under the configured `qq_data_dir`, when present. It reports both times and flags the snapshot as stale when the source is over 60 seconds newer. If the source path is unavailable, freshness is unknown. `qq_export.py` checks and warns on stale snapshots in status, read, export, and digest operations, including when the selected query returned messages.
+
+The export command copies only image files already present below the configured image cache. It writes `missing_images.json` with a reason for every image it could not copy and does not attempt server retrieval. QQ voice and video parsing currently exposes hashes only; no local media path or playback interface is verified. Open or scroll to the needed messages in the QQ client, then rerun export to let QQ populate its local image cache. This may still fail if the client does not cache the media.
+
 ## Capability check
 
 Before using either adapter:
